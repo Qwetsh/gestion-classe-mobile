@@ -23,6 +23,7 @@ import { Class, EventType } from '../../../types';
 import { Room, getClassDeleteStats, deleteClassCompletely, getClassStudentEventCounts, getSessionsByClassId } from '../../../services/database';
 import { exportClassPdf } from '../../../services/pdfExport';
 import { AccommodationBadges } from '../../../components/AccommodationBadges';
+import { LinkRealNameModal } from '../../../components/LinkRealNameModal';
 
 export default function ClassDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -44,6 +45,7 @@ export default function ClassDetailScreen() {
     addStudent,
     removeStudent,
     importFromExcel,
+    linkRealName,
     clearError: clearStudentsError,
     clearImportResult,
   } = useStudentStore();
@@ -63,6 +65,9 @@ export default function ClassDetailScreen() {
   const [newStudentFirstName, setNewStudentFirstName] = useState('');
   const [newStudentLastName, setNewStudentLastName] = useState('');
   const [isAddingStudent, setIsAddingStudent] = useState(false);
+
+  // Élève sans vrai nom sur ce téléphone (récupéré chez un collègue) : nom à associer
+  const [linkTarget, setLinkTarget] = useState<StudentWithMapping | null>(null);
 
   // Delete modal state
   const [deleteModalVisible, setDeleteModalVisible] = useState(false);
@@ -112,11 +117,17 @@ export default function ClassDetailScreen() {
   useEffect(() => {
     if (lastImportResult) {
       if (lastImportResult.success) {
-        Alert.alert(
-          'Import reussi',
-          `${lastImportResult.studentsImported} eleve(s) importe(s)`,
-          [{ text: 'OK', onPress: clearImportResult }]
-        );
+        const r = lastImportResult;
+        const lines = [`${r.studentsImported} nouvel(s) élève(s)`];
+        if (r.studentsLinked) lines.push(`${r.studentsLinked} élève(s) déjà dans la classe : vrai nom associé`);
+        if (r.alreadyPresent) lines.push(`${r.alreadyPresent} déjà présent(s), rien changé`);
+        if (r.toLinkByHand && r.toLinkByHand.length > 0) {
+          lines.push(
+            `\nÀ associer à la main (plusieurs élèves possibles) : ${r.toLinkByHand.join(', ')}.` +
+            `\nAppui long sur l'élève sans vrai nom, puis « Associer un vrai nom ».`
+          );
+        }
+        Alert.alert('Import terminé', lines.join('\n'), [{ text: 'OK', onPress: clearImportResult }]);
       } else if (lastImportResult.errors.length > 0) {
         Alert.alert(
           'Erreur d\'import',
@@ -240,6 +251,26 @@ export default function ClassDetailScreen() {
     }
   };
 
+  const handleStudentLongPress = (student: StudentWithMapping) => {
+    if (!id) return;
+    if (student.fullName) {
+      handleRemoveStudent(student);
+      return;
+    }
+    Alert.alert(student.pseudo, 'Aucun vrai nom sur ce téléphone pour cet élève.', [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Retirer', style: 'destructive', onPress: () => handleRemoveStudent(student) },
+      { text: 'Associer un vrai nom', onPress: () => setLinkTarget(student) },
+    ]);
+  };
+
+  const handleLinkRealName = async (firstName: string, lastName: string) => {
+    if (!id || !linkTarget) return;
+    const ok = await linkRealName(linkTarget.id, id, firstName, lastName);
+    if (ok) setLinkTarget(null);
+    else Alert.alert('Erreur', 'Impossible d\'associer le nom');
+  };
+
   const handleRemoveStudent = (student: StudentWithMapping) => {
     if (!id) return;
 
@@ -325,7 +356,7 @@ export default function ClassDetailScreen() {
           pressed && styles.studentItemPressed,
         ]}
         onPress={() => handleStudentPress(item)}
-        onLongPress={() => handleRemoveStudent(item)}
+        onLongPress={() => handleStudentLongPress(item)}
         delayLongPress={500}
       >
         <View style={styles.studentAvatar}>
@@ -776,6 +807,13 @@ export default function ClassDetailScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      <LinkRealNameModal
+        visible={linkTarget !== null}
+        pseudo={linkTarget?.pseudo ?? ''}
+        onCancel={() => setLinkTarget(null)}
+        onSave={handleLinkRealName}
+      />
     </SafeAreaView>
   );
 }
