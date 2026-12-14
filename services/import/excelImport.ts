@@ -3,7 +3,10 @@ import { readAsStringAsync, EncodingType } from 'expo-file-system/legacy';
 import {
   createStudentsBatch,
   createLocalMappingsBatch,
+  getStudentsByClassId,
+  getLocalMappingsByClassId,
 } from '../database';
+import { planExcelImport } from './importPlan';
 import {
   generatePseudonym,
   normalizeName,
@@ -15,7 +18,14 @@ import {
  */
 export interface ImportResult {
   success: boolean;
+  /** Nouveaux élèves créés. */
   studentsImported: number;
+  /** Élèves déjà dans la classe sans vrai nom (récupérés chez un collègue) : nom associé. */
+  studentsLinked?: number;
+  /** Vrais noms déjà présents dans la classe : rien fait. */
+  alreadyPresent?: number;
+  /** Pseudo ambigu : à associer à la main (vrais noms, affichés sur ce téléphone seulement). */
+  toLinkByHand?: string[];
   errors: string[];
 }
 
@@ -137,30 +147,47 @@ export async function importStudentsFromExcel(
       };
     }
 
-    // Prepare student data with pseudonyms
-    const studentsToCreate = excelStudents.map((s) => ({
-      pseudo: generatePseudonym(s.firstName, s.lastName),
-      classId,
+    // Rapprochement avec les élèves déjà dans la classe (lot E : élèves récupérés).
+    const [current, mappings] = await Promise.all([
+      getStudentsByClassId(classId),
+      getLocalMappingsByClassId(classId),
+    ]);
+    const nameById = new Map(mappings.map((m) => [m.studentId, m.fullName]));
+    const plan = planExcelImport(
+      excelStudents,
+      current.map((st) => ({ id: st.id, pseudo: st.pseudo, fullName: nameById.get(st.id) ?? null }))
+    );
+
+    const studentIds = plan.toCreate.length > 0
+      ? await createStudentsBatch(
+          userId,
+          plan.toCreate.map((s) => ({ pseudo: generatePseudonym(s.firstName, s.lastName), classId }))
+        )
+      : [];
+
+    // Vrais noms : RGPD, jamais synchronisés.
+    const mappingsToCreate = [
+      ...plan.toCreate.map((s, index) => ({ studentId: studentIds[index], ...s })),
+      ...plan.toLink.map((l) => ({ studentId: l.studentId, ...l.row })),
+    ].map((m) => ({
+      studentId: m.studentId,
+      firstName: m.firstName,
+      lastName: m.lastName,
+      fullName: generateFullName(m.firstName, m.lastName),
     }));
+    if (mappingsToCreate.length > 0) {
+      await createLocalMappingsBatch(mappingsToCreate);
+    }
 
-    // Create students in batch
-    const studentIds = await createStudentsBatch(userId, studentsToCreate);
-
-    // Create local mappings in batch (RGPD - never synced)
-    const mappingsToCreate = excelStudents.map((s, index) => ({
-      studentId: studentIds[index],
-      firstName: s.firstName,
-      lastName: s.lastName,
-      fullName: generateFullName(s.firstName, s.lastName),
-    }));
-
-    await createLocalMappingsBatch(mappingsToCreate);
-
-    console.log('[ExcelImport] Successfully imported', studentIds.length, 'students');
+    console.log('[ExcelImport] Imported', studentIds.length, 'new,', plan.toLink.length, 'linked,',
+      plan.alreadyThere.length, 'already there,', plan.byHand.length, 'by hand');
 
     return {
       success: true,
       studentsImported: studentIds.length,
+      studentsLinked: plan.toLink.length,
+      alreadyPresent: plan.alreadyThere.length,
+      toLinkByHand: plan.byHand.map((s) => generateFullName(s.firstName, s.lastName)),
       errors: [],
     };
   } catch (error) {

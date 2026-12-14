@@ -38,6 +38,7 @@ interface StudentState {
   loadStudentsForClass: (classId: string) => Promise<void>;
   addStudent: (userId: string, classId: string, firstName: string, lastName: string) => Promise<StudentWithMapping | null>;
   importFromExcel: (fileUri: string, userId: string, classId: string) => Promise<ImportResult>;
+  linkRealName: (studentId: string, classId: string, firstName: string, lastName: string) => Promise<boolean>;
   removeStudent: (studentId: string, classId: string) => Promise<void>;
   clearError: () => void;
   clearImportResult: () => void;
@@ -207,6 +208,24 @@ export const useStudentStore = create<StudentState>((set, get) => ({
       });
 
       return result;
+    }
+  },
+
+  // Associer un vrai nom (local, jamais synchronisé) à un élève qui n'en a pas sur ce téléphone
+  linkRealName: async (
+    studentId: string,
+    classId: string,
+    firstName: string,
+    lastName: string
+  ): Promise<boolean> => {
+    try {
+      await createLocalMapping(studentId, firstName, lastName, generateFullName(firstName, lastName));
+      await get().loadStudentsForClass(classId);
+      return true;
+    } catch (err) {
+      console.error('[StudentStore] Error linking real name:', err);
+      set({ error: 'Impossible d\'associer le nom' });
+      return false;
     }
   },
 
